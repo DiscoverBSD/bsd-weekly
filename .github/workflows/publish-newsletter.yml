@@ -15,12 +15,36 @@ jobs:
       contents: write
       pull-requests: write
     steps:
+      - name: Check for a newsletter published this week
+        id: publication-week
+        if: github.event_name == 'schedule'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          today=$(date -u +%F)
+          weekday=$(date -u +%u)
+          week_start=$(date -u -d "$today - $((weekday - 1)) days" +%F)
+          week_end=$(date -u -d "$week_start + 6 days" +%F)
+
+          merged_prs=$(gh pr list --repo "$GITHUB_REPOSITORY" --base trunk \
+            --state merged --limit 1000 \
+            --search "\"Publish Newsletter Issue\" in:title merged:${week_start}..${week_end}" \
+            --json title,url \
+            --jq '.[] | select(.title | test("^Publish Newsletter Issue [0-9]+$")) | .url')
+
+          if [ -n "$merged_prs" ]; then
+            echo "Newsletter already published this week: $merged_prs"
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          fi
+
       - uses: actions/checkout@v6
+        if: steps.publication-week.outputs.skip != 'true'
         with:
           ref: trunk
 
       - name: Fetch newsletter from DiscoverBSD
         id: fetch
+        if: steps.publication-week.outputs.skip != 'true'
         run: |
           if ! response=$(curl -sf -H "Authorization: Bearer ${{ secrets.NEWSLETTER_API_TOKEN }}" \
             https://discoverbsd.com/api/newsletter); then
@@ -45,6 +69,7 @@ jobs:
 
       - name: Check if issue already exists
         id: check
+        if: steps.publication-week.outputs.skip != 'true'
         env:
           ISSUE_NUMBER: ${{ steps.fetch.outputs.issue_number }}
         run: |
@@ -68,7 +93,7 @@ jobs:
           fi
 
       - name: Create PR
-        if: steps.check.outputs.skip != 'true'
+        if: steps.publication-week.outputs.skip != 'true' && steps.check.outputs.skip != 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           ISSUE_NUMBER: ${{ steps.fetch.outputs.issue_number }}
